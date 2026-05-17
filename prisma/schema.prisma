@@ -1,0 +1,286 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum VaultItemType {
+  login
+  card
+  note
+  identity
+}
+
+enum DeviceType {
+  web
+  mobile
+  desktop
+  cli
+}
+
+enum AuditAction {
+  login
+  logout
+  item_create
+  item_view
+  item_update
+  item_delete
+  vault_create
+  vault_delete
+}
+
+// ─────────────────────────────────────────
+// USER
+// ─────────────────────────────────────────
+
+model User {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                String    @db.VarChar(255)
+  email               String    @unique @db.VarChar(255)
+  emailVerified       Boolean   @default(false) @map("email_verified")
+  image               String?   @db.Text
+  /// Bcrypt/Argon2 hash — never plaintext
+  masterPasswordHash  String    @map("master_password_hash")
+  passwordHint        String?   @map("password_hint") @db.VarChar(255)
+  /// Salt for client-side key derivation (PBKDF2 / Argon2)
+  encryptionKeySalt   String    @map("encryption_key_salt")
+  /// TOTP secret, encrypted at rest
+  twoFactorSecret     String?   @map("two_factor_secret")
+  twoFactorEnabled    Boolean   @default(false) @map("two_factor_enabled")
+  lastLoginAt         DateTime? @map("last_login_at") @db.Timestamptz
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  vaults     Vault[]
+  sessions   Session[]
+  accounts   Account[]
+  auditLogs  AuditLog[]
+
+  @@map("users")
+}
+
+// ─────────────────────────────────────────
+// ACCOUNT (Better Auth)
+// ─────────────────────────────────────────
+
+model Account {
+  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId             String    @map("account_id")
+  providerId            String    @map("provider_id")
+  userId                String    @map("user_id") @db.Uuid
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?   @map("access_token")
+  refreshToken          String?   @map("refresh_token")
+  idToken               String?   @map("id_token")
+  accessTokenExpiresAt  DateTime? @map("access_token_expires_at") @db.Timestamptz
+  refreshTokenExpiresAt DateTime? @map("refresh_token_expires_at") @db.Timestamptz
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("accounts")
+}
+
+// ─────────────────────────────────────────
+// VERIFICATION (Better Auth)
+// ─────────────────────────────────────────
+
+model Verification {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  identifier String
+  value      String
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz
+  createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt  DateTime? @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("verifications")
+}
+
+
+// ─────────────────────────────────────────
+// SESSION
+// ─────────────────────────────────────────
+
+model Session {
+  id         String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String     @map("user_id") @db.Uuid
+  token      String     @unique
+  deviceName String?    @map("device_name") @db.VarChar(100)
+  deviceType DeviceType? @map("device_type")
+  ipAddress  String?    @map("ip_address") @db.VarChar(45)
+  userAgent  String?    @map("user_agent")
+  expiresAt  DateTime   @map("expires_at") @db.Timestamptz
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt  DateTime   @updatedAt @map("updated_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+// ─────────────────────────────────────────
+// VAULT
+// ─────────────────────────────────────────
+
+model Vault {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  name        String   @db.VarChar(100)
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  user    User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items   VaultItem[]
+  folders Folder[]
+  tags    Tag[]
+
+  @@map("vaults")
+}
+
+// ─────────────────────────────────────────
+// VAULT ITEM
+// ─────────────────────────────────────────
+
+model VaultItem {
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  vaultId       String        @map("vault_id") @db.Uuid
+  type          VaultItemType
+  name          String        @db.VarChar(255)
+  /// AES-256 encrypted JSON blob — server never decrypts this
+  encryptedData String        @map("encrypted_data")
+  isFavorite    Boolean       @default(false) @map("is_favorite")
+  lastUsedAt    DateTime?     @map("last_used_at") @db.Timestamptz
+  /// Soft delete — null means active
+  deletedAt     DateTime?     @map("deleted_at") @db.Timestamptz
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz
+
+  vault       Vault              @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  folders     VaultItemFolder[]
+  tags        VaultItemTag[]
+  attachments Attachment[]
+  auditLogs   AuditLog[]
+
+  @@index([vaultId])
+  @@index([type])
+  @@index([deletedAt])
+  @@map("vault_items")
+}
+
+// ─────────────────────────────────────────
+// FOLDER
+// ─────────────────────────────────────────
+
+model Folder {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  vaultId   String   @map("vault_id") @db.Uuid
+  name      String   @db.VarChar(100)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  vault Vault             @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  items VaultItemFolder[]
+
+  @@map("folders")
+}
+
+// ─────────────────────────────────────────
+// VAULT ITEM ↔ FOLDER (many-to-many pivot)
+// ─────────────────────────────────────────
+
+model VaultItemFolder {
+  itemId   String @map("item_id") @db.Uuid
+  folderId String @map("folder_id") @db.Uuid
+
+  item   VaultItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  folder Folder    @relation(fields: [folderId], references: [id], onDelete: Cascade)
+
+  @@id([itemId, folderId])
+  @@map("vault_item_folders")
+}
+
+// ─────────────────────────────────────────
+// TAG
+// ─────────────────────────────────────────
+
+model Tag {
+  id      String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  vaultId String  @map("vault_id") @db.Uuid
+  name    String  @db.VarChar(50)
+  /// Hex color e.g. #FF5733
+  color   String? @db.VarChar(7)
+
+  vault Vault          @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  items VaultItemTag[]
+
+  @@map("tags")
+}
+
+// ─────────────────────────────────────────
+// VAULT ITEM ↔ TAG (many-to-many pivot)
+// ─────────────────────────────────────────
+
+model VaultItemTag {
+  itemId String @map("item_id") @db.Uuid
+  tagId  String @map("tag_id") @db.Uuid
+
+  item VaultItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  tag  Tag       @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([itemId, tagId])
+  @@map("vault_item_tags")
+}
+
+// ─────────────────────────────────────────
+// ATTACHMENT
+// ─────────────────────────────────────────
+
+model Attachment {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  itemId      String   @map("item_id") @db.Uuid
+  filename    String   @db.VarChar(255)
+  /// Path/key in object storage (S3, R2, etc.)
+  storagePath String   @map("storage_path")
+  /// Size in bytes
+  fileSize    Int      @map("file_size")
+  mimeType    String   @map("mime_type") @db.VarChar(100)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  item VaultItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@map("attachments")
+}
+
+// ─────────────────────────────────────────
+// AUDIT LOG
+// ─────────────────────────────────────────
+
+model AuditLog {
+  id        String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String      @map("user_id") @db.Uuid
+  itemId    String?     @map("item_id") @db.Uuid
+  action    AuditAction
+  /// IPv4 or IPv6
+  ipAddress String?     @map("ip_address") @db.VarChar(45)
+  userAgent String?     @map("user_agent")
+  createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz
+
+  user User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  item VaultItem? @relation(fields: [itemId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([itemId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
